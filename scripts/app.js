@@ -1,4 +1,5 @@
-const BASE_URL = 'https://api.openweathermap.org/data/3.0/onecall';
+const CURRENT_WEATHER_URL = 'https://api.openweathermap.org/data/2.5/weather';
+const FORECAST_URL = 'https://api.openweathermap.org/data/2.5/forecast';
 
 const WEATHER_API_KEY = 'WEATHER_API_KEY';
 const LOCATIONS_KEY = 'locations';
@@ -290,19 +291,13 @@ class ForecastCards {
   }
 
   fetchFromNetwork(location) {
-    return fetch(`${BASE_URL}?lon=${location.longitude}&lat=${location.latitude}&exclude=hourly,minutely&appid=${this.settings.getWeatherApiKey()}&units=${this.settings.getMiscSettings('units')}`)
-      .then(response => response.json())
-      .then(data => {
-        if (data.cod && data.cod !== 200) {
-          throw new Error(data.message);
-          return;
-        }
-        return new WeatherForecast({
-          units: this.settings.getMiscSettings('units'),
-          cityName: location.cityName,
-          ...data
-        });
-      });
+    return fetchWeatherDataFromNetwork(
+      location.cityName,
+      location.longitude,
+      location.latitude,
+      this.settings.getWeatherApiKey(),
+      this.settings.getMiscSettings('units')
+    );
   }
 
   /**
@@ -422,6 +417,11 @@ class ForecastCards {
     const futureTiles = card.querySelectorAll('.future .oneday');
     futureTiles.forEach((tile, index) => {
       const forecast = weather.daily[index];
+      if (!forecast) {
+        tile.hidden = true;
+        return;
+      }
+      tile.hidden = false;
       const forecastFor = forecast.date.toLocaleString("en-US", {
         weekday: 'short'
       });
@@ -456,34 +456,120 @@ class ForecastCards {
   }
 }
 
-function fetchDataFromNetwork(cityName, longitude, latitude) {
-  return fetch(`${BASE_URL}?lon=${longitude}&lat=${latitude}&exclude=hourly,minutely&appid=${settings.getWeatherApiKey()}&units=metric`)
-    .then(response => response.json())
-    .then(data => {
-      if (data.cod && data.cod !== 200) {
-        throw new Error(data.message);
+function fetchOpenWeatherData(url, parameters) {
+  const query = new URLSearchParams(parameters);
+  return fetch(`${url}?${query}`)
+    .then(response => response.json().then(data => {
+      if (!response.ok || (data.cod && Number(data.cod) !== 200)) {
+        throw new Error(data.message || `OpenWeather request failed (${response.status})`);
       }
-      return new WeatherForecast({ cityName, ...data });
+      return data;
+    }));
+}
+
+function fetchWeatherDataFromNetwork(cityName, longitude, latitude, apiKey, units) {
+  const parameters = {
+    lat: latitude,
+    lon: longitude,
+    appid: apiKey,
+    units
+  };
+
+  return Promise.all([
+    fetchOpenWeatherData(CURRENT_WEATHER_URL, parameters),
+    fetchOpenWeatherData(FORECAST_URL, parameters)
+  ]).then(([current, forecast]) => {
+    const timezoneOffset = current.timezone || forecast.city.timezone || 0;
+    return new WeatherForecast({
+      cityName,
+      units,
+      lon: current.coord.lon,
+      lat: current.coord.lat,
+      timezone_offset: timezoneOffset,
+      current: {
+        dt: current.dt,
+        sunrise: current.sys.sunrise,
+        sunset: current.sys.sunset,
+        temp: current.main.temp,
+        feels_like: current.main.feels_like,
+        pressure: current.main.pressure,
+        humidity: current.main.humidity,
+        wind_speed: current.wind.speed,
+        wind_deg: current.wind.deg,
+        weather: current.weather
+      },
+      daily: aggregateDailyForecast(forecast.list, timezoneOffset)
     });
+  });
+}
+
+function aggregateDailyForecast(forecasts, timezoneOffset) {
+  const days = new Map();
+  forecasts.forEach(forecast => {
+    const localDate = new Date((forecast.dt + timezoneOffset) * 1000);
+    const dateKey = [
+      localDate.getUTCFullYear(),
+      localDate.getUTCMonth() + 1,
+      localDate.getUTCDate()
+    ].join('-');
+    if (!days.has(dateKey)) {
+      days.set(dateKey, []);
+    }
+    days.get(dateKey).push({
+      forecast,
+      localHour: localDate.getUTCHours()
+    });
+  });
+
+  return Array.from(days.values(), entries => {
+    const representative = entries.reduce((closest, entry) =>
+      Math.abs(entry.localHour - 12) < Math.abs(closest.localHour - 12)
+        ? entry
+        : closest
+    );
+    const temperatures = entries.map(entry => entry.forecast.main);
+    const sample = representative.forecast;
+    return {
+      dt: sample.dt,
+      sunrise: 0,
+      sunset: 0,
+      temp: {
+        min: Math.min(...temperatures.map(temperature => temperature.temp_min)),
+        max: Math.max(...temperatures.map(temperature => temperature.temp_max))
+      },
+      feels_like: sample.main.feels_like,
+      pressure: sample.main.pressure,
+      humidity: sample.main.humidity,
+      wind_speed: sample.wind.speed,
+      wind_deg: sample.wind.deg,
+      weather: sample.weather
+    };
+  });
+}
+
+function fetchDataFromNetwork(cityName, longitude, latitude) {
+  return fetchWeatherDataFromNetwork(
+    cityName,
+    longitude,
+    latitude,
+    settings.getWeatherApiKey(),
+    'metric'
+  );
 }
 
 function fetchCitynameFromNetwork(cityName) {
-  const baseUrl = 'https://api.openweathermap.org/data/2.5/weather';
-  return fetch(`${baseUrl}?q=${encodeURIComponent(cityName)}&appid=${settings.getWeatherApiKey()}`)
-    .then(response => response.json())
-    .then(data => {
-      // console.log(data.cod, Math.floor(+data.cod / 100));
-      if (data.cod && Math.floor(+data.cod / 100) === 4) {
-        throw new Error(data.message);
-      }
-      if (data.coord) {
-        return {
-          cityName: cityName,
-          longitude: data.coord.lon,
-          latitude: data.coord.lat
-        };
-      }
-    });
+  return fetchOpenWeatherData(CURRENT_WEATHER_URL, {
+    q: cityName,
+    appid: settings.getWeatherApiKey()
+  }).then(data => {
+    if (data.coord) {
+      return {
+        cityName: cityName,
+        longitude: data.coord.lon,
+        latitude: data.coord.lat
+      };
+    }
+  });
 }
 
 class FormErrors {
