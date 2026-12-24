@@ -1,4 +1,4 @@
-const BASE_URL = 'https://api.openweathermap.org/data/2.5/onecall';
+const BASE_URL = 'https://api.openweathermap.org/data/3.0/onecall';
 
 const WEATHER_API_KEY = 'WEATHER_API_KEY';
 const LOCATIONS_KEY = 'locations';
