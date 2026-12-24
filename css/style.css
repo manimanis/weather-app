@@ -384,6 +384,10 @@ body {
   width: 14.2%;
 }
 
+.weather-card .future .oneday[hidden] {
+  display: none;
+}
+
 .weather-card .future .oneday>div {
   text-align: center;
   width: 100%;
